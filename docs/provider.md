@@ -264,4 +264,4 @@ The secret must be in the same namespace as the `DNSRecord`, and the zone object
 - An object that matches the selector but cannot be converted into a zone is skipped, and the operator logs `badly formatted zone` with the name of the object. An object that converts but has an empty root host or no endpoints is still returned as a zone and nothing is logged.
 - If no object matches the label selector, or none has a root host that fits the record, the record cannot find a zone and is not published.
 - A secret without a namespace, or with an invalid `ENDPOINT_GVR` or `ENDPOINT_ZONE_RECORD_LABEL` value, makes the provider fail to initialise, so the record is not reconciled and the operator logs the error.
-- Writing records needs a zone ID, otherwise the operator fails with `no zone id filter specified for Endpoint Provider`.
+- Reading or writing records needs a zone ID, otherwise the operator fails with `no zone id filter specified for Endpoint Provider`.
