@@ -12,6 +12,7 @@ Kuadrant Supports the following DNS providers currently
 - Google Cloud DNS (gcp)
 - Azure (azure)
 - CoreDNS (coredns)
+- Endpoint (endpoint)
 
 ### AWS Route 53 Provider
 
@@ -210,3 +211,57 @@ kubectl label secret my-coredns-credentials \
   -n kuadrant-dns-system \
   kuadrant.io/default-provider=true
 ```
+
+### Endpoint Provider
+
+The endpoint provider does not talk to an external DNS service. It treats Kubernetes resources as DNS zones and stores the records for a zone in the `spec.endpoints` list of that resource. By default the resources are `DNSRecord`s, which is how the [DNS record delegation](dns_record_delegation.md) feature gathers the records of an authoritative record. In that case the operator creates the provider secret for you, so you normally do not need to set this provider up by hand.
+
+Kuadrant expects a `Secret` of type `kuadrant.io/endpoint`. There are no required keys:
+
+```bash
+kubectl create secret generic my-endpoint-provider \
+  --namespace=kuadrant-dns-system \
+  --type=kuadrant.io/endpoint
+```
+
+| Key                          | Default                            | Description                                                                              |
+|------------------------------|------------------------------------|------------------------------------------------------------------------------------------|
+| `ENDPOINT_GVR`               | `kuadrant.io/v1alpha1.dnsrecords`  | (Optional) The resource (`group/version.resource`) whose objects are used as zones       |
+| `ENDPOINT_ZONE_RECORD_LABEL` | `kuadrant.io/zone-record=true`     | (Optional) Label selector used to find the objects that are available as zones           |
+
+#### Specifying it from a DNSRecord
+
+Reference the secret in `spec.providerRef`, or label it with `kuadrant.io/default-provider=true`, the same as for the other providers:
+
+```yaml
+apiVersion: kuadrant.io/v1alpha1
+kind: DNSRecord
+metadata:
+  name: my-record
+  namespace: kuadrant-dns-system
+spec:
+  rootHost: example.com
+  providerRef:
+    name: my-endpoint-provider
+  endpoints:
+    - dnsName: www.example.com
+      recordType: A
+      targets:
+        - 192.0.2.1
+```
+
+The secret must be in the same namespace as the `DNSRecord`, and the zone objects are looked up in that namespace. For the example above there must also be a `DNSRecord` labelled `kuadrant.io/zone-record=true` with `spec.rootHost: example.com` to act as the zone.
+
+#### What to expect
+
+- Every object matching the label selector (in the secret's namespace) is a zone. The zone ID is the object name and the zone DNS name is the object's `spec.rootHost`.
+- The zone for a host is the matching object whose root host fits it, the same way zones are matched for the other providers.
+- Creating or updating an endpoint adds it to, or replaces it in, `spec.endpoints` of the zone object (endpoints are matched by their external-dns endpoint key). Deleting an endpoint removes it from the list. Only `spec.endpoints` is changed, other fields of the zone object are left alone.
+- Reading the records of a zone returns the contents of `spec.endpoints`.
+
+#### Checking that it is used correctly
+
+- An object that matches the selector but has no usable `spec`, root host or endpoints list is skipped, and the operator logs `badly formatted zone` with the name of the object.
+- If no object matches the label selector, or none has a root host that fits the record, the record cannot find a zone and is not published.
+- A secret without a namespace, or with an invalid `ENDPOINT_GVR` or `ENDPOINT_ZONE_RECORD_LABEL` value, makes the provider fail to initialise, so the record is not reconciled and the operator logs the error.
+- Writing records needs a zone ID, otherwise the operator fails with `no zone id filter specified for Endpoint Provider`.
