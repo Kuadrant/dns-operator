@@ -227,7 +227,7 @@ kubectl create secret generic my-endpoint-provider \
 | Key                          | Default                            | Description                                                                              |
 |------------------------------|------------------------------------|------------------------------------------------------------------------------------------|
 | `ENDPOINT_GVR`               | `kuadrant.io/v1alpha1.dnsrecords`  | (Optional) The resource (`group/version.resource`) whose objects are used as zones       |
-| `ENDPOINT_ZONE_RECORD_LABEL` | `kuadrant.io/zone-record=true`     | (Optional) Label selector used to find the objects that are available as zones           |
+| `ENDPOINT_ZONE_RECORD_LABEL` | `kuadrant.io/zone-record=true`     | (Optional) Label selector used to find the objects that are available as zones. Only equality terms (`key=value`, `key==value`) are honoured; set-based terms such as `!key` or `key in (a,b)` are ignored, so do not use them to exclude zones |
 
 #### Specifying it from a DNSRecord
 
@@ -255,13 +255,13 @@ The secret must be in the same namespace as the `DNSRecord`, and the zone object
 #### What to expect
 
 - Every object matching the label selector (in the secret's namespace) is a zone. The zone ID is the object name and the zone DNS name is the object's `spec.rootHost`.
-- The zone for a host is the matching object whose root host fits it, the same way zones are matched for the other providers.
+- The zone for a host is the matching object whose root host equals the host or is a parent domain of it. Unlike the AWS, GCP and Azure providers, a record's root host may equal the zone's root host.
 - Creating or updating an endpoint adds it to, or replaces it in, `spec.endpoints` of the zone object (endpoints are matched by their external-dns endpoint key). Deleting an endpoint removes it from the list. Only `spec.endpoints` is changed, other fields of the zone object are left alone.
 - Reading the records of a zone returns the contents of `spec.endpoints`.
 
 #### Checking that it is used correctly
 
-- An object that matches the selector but has no usable `spec`, root host or endpoints list is skipped, and the operator logs `badly formatted zone` with the name of the object.
+- An object that matches the selector but cannot be converted into a zone is skipped, and the operator logs `badly formatted zone` with the name of the object. An object that converts but has an empty root host or no endpoints is still returned as a zone and nothing is logged.
 - If no object matches the label selector, or none has a root host that fits the record, the record cannot find a zone and is not published.
 - A secret without a namespace, or with an invalid `ENDPOINT_GVR` or `ENDPOINT_ZONE_RECORD_LABEL` value, makes the provider fail to initialise, so the record is not reconciled and the operator logs the error.
 - Writing records needs a zone ID, otherwise the operator fails with `no zone id filter specified for Endpoint Provider`.
