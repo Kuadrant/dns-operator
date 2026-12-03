@@ -1,6 +1,9 @@
 {
+	"skip": [
+		"https://kubernetes.slack.com/archives/C05J0D0V525",
+		"http://127.0.0.1:3000"
+	],
 	"recurse": true,
 	"directoryListing": true,
 	"markdown": true
 }
-
