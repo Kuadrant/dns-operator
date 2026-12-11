@@ -184,6 +184,18 @@ func (r *DNSRecordReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{RequeueAfter: defaultValidationRequeue}, nil
 	}
 
+	// Namespace entitlement check: namespace editors commonly have DNSRecord write
+	// access, so the reconciler must not honour
+	// records claiming root hosts the namespace is not entitled to. This runs before health
+	// checks are reconciled so that no probes are created for a blocked record. Secondary
+	// clusters do not publish delegated records; the primary enforces when it publishes into
+	// the real provider zone.
+	if !dnsRecord.IsDelegating() || !r.IsSecondary() {
+		if entitled, err := r.applyEntitlement(ctx, r.Client, dnsRecord); err != nil || !entitled {
+			return r.updateStatusAndRequeue(ctx, r.Client, previous, dnsRecord, defaultRequeueTime)
+		}
+	}
+
 	if probesEnabled {
 		if err = r.ReconcileHealthChecks(ctx, dnsRecord.GetDNSRecord(), allowInsecureCert); err != nil {
 			return ctrl.Result{}, err

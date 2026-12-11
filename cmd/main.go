@@ -48,6 +48,7 @@ import (
 
 	"github.com/kuadrant/dns-operator/api/v1alpha1"
 	"github.com/kuadrant/dns-operator/internal/controller"
+	"github.com/kuadrant/dns-operator/internal/entitlement"
 	dnsMetrics "github.com/kuadrant/dns-operator/internal/metrics"
 	"github.com/kuadrant/dns-operator/internal/probes"
 	"github.com/kuadrant/dns-operator/internal/provider"
@@ -85,6 +86,8 @@ var (
 	group                  types.Group
 	logMode                string
 	logLevel               string
+	entitlementsMode       string
+	entitlementsConfigMap  string
 
 	// represents both flag and envar key
 	metricsAddrKey            = variableKey("metrics-bind-address")
@@ -103,6 +106,8 @@ var (
 	groupKey                  = variableKey("group")
 	logModeKey                = variableKey("log-mode")
 	logLevelKey               = variableKey("log-level")
+	entitlementsModeKey       = variableKey("entitlements-mode")
+	entitlementsConfigMapKey  = variableKey("entitlements-configmap")
 )
 
 const (
@@ -148,6 +153,15 @@ func main() {
 	flag.StringVar(&watchNamespaces, watchNamespacesKey.Flag(), "", "Comma separated list of default namespaces.")
 	flag.StringVar(&logLevel, logLevelKey.Flag(), DefaultLogLevel.String(), "Log level")
 	flag.StringVar(&logMode, logModeKey.Flag(), DefaultLogMode, "Log mode")
+
+	// Namespace DNS entitlement policy: any namespace editor can create
+	// DNSRecords, so publishing must be gated on an explicit
+	// per-namespace root host grant held in the operator's own namespace.
+	flag.StringVar(&entitlementsMode, entitlementsModeKey.Flag(), string(entitlement.DefaultMode),
+		"How the namespace DNS entitlement policy is applied: 'audit' (default) logs violations but keeps publishing, "+
+			"'enforce' refuses to reconcile DNSRecords whose root host is not entitled to the record's namespace, 'off' disables the check.")
+	flag.StringVar(&entitlementsConfigMap, entitlementsConfigMapKey.Flag(), entitlement.DefaultConfigMapName,
+		"Name of the ConfigMap in the cluster secret namespace that holds the namespace DNS entitlement policy (data key: "+entitlement.EntitlementsDataKey+").")
 
 	flag.Var(newDelegationRoleValue(controller.DelegationRolePrimary, &delegationRole), delegationRoleKey.Flag(), "The delegation role for this controller. Must be one of 'primary'(default), or 'secondary'")
 
@@ -274,6 +288,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Resolve the entitlements mode early so an invalid value fails fast at startup.
+	entitlementsEnforcementMode, err := entitlement.ParseMode(entitlementsMode)
+	if err != nil {
+		setupLog.Error(err, "invalid entitlements mode")
+		os.Exit(1)
+	}
+	setupLog.Info("using entitlements mode", "mode", entitlementsEnforcementMode,
+		"configmap", fmt.Sprintf("%s/%s", clusterSecretNamespace, entitlementsConfigMap))
+
 	setupLog.Info("init provider factory", "providers", providers)
 	providerFactory, err := provider.NewFactory(mgr.GetClient(), dynamicClient, providers, ep.NewAuthoritativeDNSRecordProvider)
 	if err != nil {
@@ -292,11 +315,14 @@ func main() {
 
 	dnsRecordController := &controller.DNSRecordReconciler{
 		BaseDNSRecordReconciler: controller.BaseDNSRecordReconciler{
-			Scheme:          mgr.GetScheme(),
-			ProviderFactory: providerFactory,
-			DelegationRole:  delegationRole,
-			Group:           group,
-			TXTResolver:     &controller.DefaultTXTResolver{},
+			Scheme:                   mgr.GetScheme(),
+			ProviderFactory:          providerFactory,
+			DelegationRole:           delegationRole,
+			Group:                    group,
+			TXTResolver:              &controller.DefaultTXTResolver{},
+			EntitlementMode:          entitlementsEnforcementMode,
+			EntitlementConfigMapName: entitlementsConfigMap,
+			EntitlementNamespace:     clusterSecretNamespace,
 		},
 		Client: mgr.GetClient(),
 	}
@@ -309,11 +335,14 @@ func main() {
 	if mcmgr != nil {
 		remoteDNSRecordController := &controller.RemoteDNSRecordReconciler{
 			BaseDNSRecordReconciler: controller.BaseDNSRecordReconciler{
-				Scheme:          mgr.GetScheme(),
-				ProviderFactory: providerFactory,
-				DelegationRole:  delegationRole,
-				Group:           group,
-				TXTResolver:     &controller.DefaultTXTResolver{},
+				Scheme:                   mgr.GetScheme(),
+				ProviderFactory:          providerFactory,
+				DelegationRole:           delegationRole,
+				Group:                    group,
+				TXTResolver:              &controller.DefaultTXTResolver{},
+				EntitlementMode:          entitlementsEnforcementMode,
+				EntitlementConfigMapName: entitlementsConfigMap,
+				EntitlementNamespace:     clusterSecretNamespace,
 			},
 			RemoteClusterCollector: remoteClusterCollector,
 		}
@@ -410,6 +439,12 @@ func overrideControllerFlags() {
 		case clusterSecretNamespaceKey.Envar():
 			clusterSecretNamespace = v
 			setupLog.Info(fmt.Sprintf("overriding %s flag with \"%s\" value", clusterSecretNamespaceKey.Flag(), v))
+		case entitlementsModeKey.Envar():
+			entitlementsMode = v
+			setupLog.Info(fmt.Sprintf("overriding %s flag with \"%s\" value", entitlementsModeKey.Flag(), v))
+		case entitlementsConfigMapKey.Envar():
+			entitlementsConfigMap = v
+			setupLog.Info(fmt.Sprintf("overriding %s flag with \"%s\" value", entitlementsConfigMapKey.Flag(), v))
 		case clusterSecretLabelKey.Envar():
 			clusterSecretLabel = v
 			setupLog.Info(fmt.Sprintf("overriding %s flag with \"%s\" value", clusterSecretLabelKey.Flag(), v))

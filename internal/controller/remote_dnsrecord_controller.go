@@ -183,6 +183,14 @@ func (r *RemoteDNSRecordReconciler) Reconcile(ctx context.Context, req mcreconci
 		return ctrl.Result{}, nil
 	}
 
+	// Namespace entitlement check: remote delegated records are published
+	// through authoritative records on this (primary) cluster with this operator's provider
+	// credentials, so the primary cluster's policy applies. The policy is read from the local
+	// cluster; the blocked status is written back to the remote cluster as usual.
+	if entitled, err := r.applyEntitlement(ctx, r.mgr.GetLocalManager().GetClient(), dnsRecord); err != nil || !entitled {
+		return r.updateStatusAndRequeue(ctx, cl.GetClient(), previous, dnsRecord, defaultRequeueTime)
+	}
+
 	// Ensure a DNS Zone has been assigned to the record (ZoneID and ZoneDomainName are set in the status)
 	if !dnsRecord.HasDNSZoneAssigned() {
 		logger.Info(fmt.Sprintf("provider zone not assigned for root host %s, finding suitable zone", dnsRecord.GetRootHost()))
