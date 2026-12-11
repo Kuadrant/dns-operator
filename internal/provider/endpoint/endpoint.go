@@ -203,6 +203,18 @@ func newEndpointProviderFromSecret(ctx context.Context, client dynamic.Interface
 	if err != nil {
 		return nil, err
 	}
+	// The endpoint provider exists to publish delegations through authoritative DNSRecord objects only. The
+	// GVR is read from a provider Secret that a namespace editor can author (a
+	// providerRef resolves within the DNSRecord's namespace), so any other GVR would
+	// point the operator's dynamic client — with the operator's cluster credentials —
+	// at arbitrary resources. The authoritative provider synthesizes exactly the
+	// default GVR (see authoritative_dnsrecord.go), so accept nothing else.
+	if defaultGVR, parseErr := common.ParseGVRString(v1alpha1.DefaultEndpointGVR); parseErr != nil {
+		return nil, parseErr
+	} else if gvr != defaultGVR {
+		return nil, fmt.Errorf("invalid %s in provider secret %s/%s: only %q (the authoritative DNSRecord GVR) is allowed, got %q",
+			v1alpha1.EndpointGVRKey, s.GetNamespace(), s.GetName(), v1alpha1.DefaultEndpointGVR, gvrStr)
+	}
 	var labelSelectorString string
 	if labelSelectorString = string(s.Data[v1alpha1.EndpointLabelSelectorKey]); labelSelectorString == "" {
 		labelSelectorString = v1alpha1.DefaultLabelSelector
