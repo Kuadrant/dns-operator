@@ -91,6 +91,31 @@ func (r *DNSProbeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
+	// Probe provenance check: DNSHealthCheckProbe is a
+	// tenant-writable CR, so only probes the operator itself
+	// created for an existing, still-desiring DNSRecord may be reconciled. Runs before
+	// the additional headers secret is read so unowned probes trigger no lookups, and
+	// stops the worker (if any) so a probe orphaned by a record update cannot keep
+	// dialling a stale target.
+	valid, reason, err := hasValidProvenance(ctx, r.Client, dnsProbe)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !valid {
+		logger.Info("healthcheck probe failed provenance check, ignoring it",
+			"probe", dnsProbe.Name, "namespace", dnsProbe.Namespace, "reason", reason)
+		r.ProbeManager.StopProbeWorker(ctx, dnsProbe)
+		dnsProbe.Status.ConsecutiveFailures = 0
+		dnsProbe.Status.Reason = reason
+		if err := r.Status().Update(ctx, dnsProbe); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, nil
+	}
+
 	// get any user-defined additional headers
 	headers, err := getAdditionalHeaders(ctx, r.Client, dnsProbe)
 	if err != nil {
