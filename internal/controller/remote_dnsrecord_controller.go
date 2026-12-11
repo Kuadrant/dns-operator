@@ -186,8 +186,11 @@ func (r *RemoteDNSRecordReconciler) Reconcile(ctx context.Context, req mcreconci
 	// Namespace entitlement check: remote delegated records are published
 	// through authoritative records on this (primary) cluster with this operator's provider
 	// credentials, so the primary cluster's policy applies. The policy is read from the local
-	// cluster; the blocked status is written back to the remote cluster as usual.
-	if entitled, err := r.applyEntitlement(ctx, r.mgr.GetLocalManager().GetClient(), dnsRecord); err != nil || !entitled {
+	// cluster; the blocked status is written back to the remote cluster as usual. Grants
+	// must name the requesting cluster (its kubeconfig secret name) and namespace together:
+	// an entry without a "cluster" field governs only this operator's own cluster, so a
+	// namespace of the same name on any other cluster inherits nothing.
+	if entitled, err := r.applyEntitlement(ctx, r.mgr.GetLocalManager().GetClient(), req.ClusterName, dnsRecord); err != nil || !entitled {
 		return r.updateStatusAndRequeue(ctx, cl.GetClient(), previous, dnsRecord, defaultRequeueTime)
 	}
 

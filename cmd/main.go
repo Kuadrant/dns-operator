@@ -159,9 +159,9 @@ func main() {
 	// per-namespace root host grant held in the operator's own namespace.
 	flag.StringVar(&entitlementsMode, entitlementsModeKey.Flag(), string(entitlement.DefaultMode),
 		"How the namespace DNS entitlement policy is applied: 'audit' (default) logs violations but keeps publishing, "+
-			"'enforce' refuses to reconcile DNSRecords whose root host is not entitled to the record's namespace, 'off' disables the check.")
+			"'enforce' refuses to reconcile DNSRecords whose root host is not entitled to the record's namespace (and, for delegated records, cluster), 'off' disables the check.")
 	flag.StringVar(&entitlementsConfigMap, entitlementsConfigMapKey.Flag(), entitlement.DefaultConfigMapName,
-		"Name of the ConfigMap in the cluster secret namespace that holds the namespace DNS entitlement policy (data key: "+entitlement.EntitlementsDataKey+").")
+		"Name of the ConfigMap in the cluster secret namespace that holds the namespace DNS entitlement policy; an entry grants a namespace (optionally scoped to one remote cluster via its 'cluster' field, the cluster's kubeconfig secret name) its allowed root hosts (data key: "+entitlement.EntitlementsDataKey+").")
 
 	flag.Var(newDelegationRoleValue(controller.DelegationRolePrimary, &delegationRole), delegationRoleKey.Flag(), "The delegation role for this controller. Must be one of 'primary'(default), or 'secondary'")
 

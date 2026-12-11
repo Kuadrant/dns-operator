@@ -25,10 +25,18 @@ metadata:
 data:
   entitlements.yaml: |
     tenants:
+      # grants without a cluster field apply to this operator's own cluster:
+      # records created and published here.
       - namespace: tenant-a
         allowedRootHosts:
           - app1.example.com
           - "*.tenant-a.example.com"
+      # grants with a cluster field apply only to claims pushed from that
+      # connected cluster (named after its kubeconfig secret):
+      - cluster: shipyard-eu
+        namespace: tenant-a
+        allowedRootHosts:
+          - eu.app1.example.com
       - namespace: tenant-b
         allowedRootHosts:
           - tenant-b.example.com
@@ -40,6 +48,12 @@ data:
   operator's other custom resources is commonly part of the default namespace roles, so an
   entitlement CRD would be writable the same way and could be used by tenants to
   self-entitle.
+* Grants are keyed by **(cluster, namespace)**: the `cluster` field of an entry is the
+  connected cluster's name — the name of its kubeconfig secret in the cluster secret
+  namespace, the same name the operator logs when it joins the cluster. Entries without a
+  `cluster` field apply only to the operator's own cluster. A namespace of the same name
+  on any other cluster inherits nothing; authorizing a claiming namespace always means
+  naming the cluster it lives on.
 
 ### Matching semantics
 
@@ -53,6 +67,8 @@ data:
 * A grant never extends *up* the tree: the grant `app1.example.com` does **not** make the
   zone apex `example.com` (or any sibling such as `mail.example.com`) claimable.
 * Unknown record namespaces (no entry in the policy) are not entitled to anything.
+* For records claimed from a connected (delegating) cluster, both identities must match:
+  an entry covers only its own cluster; `cluster` empty means the operator's own cluster.
 * Matching is case-insensitive; trailing dots and a leading `*.` prefix on `rootHost` are
   normalized away, so a record with `rootHost: "*.tenant-a.example.com"` claims exactly
   what the (base) grant says.
@@ -84,26 +100,49 @@ Additional notes:
         status: "False"
         reason: NotEntitled
         message: >-
-          DNSRecord root host "app1.example.com" is not entitled to namespace "tenant-c";
-          see the DNS operator's entitlement policy (ConfigMap dns-operator-system/dns-operator-entitlements,
-          data key entitlements.yaml)
+          DNSRecord root host "app1.example.com" is not entitled to namespace "tenant-c" on
+          this cluster. A cluster administrator can grant it by adding it to the
+          "allowedRootHosts" field of the policy entry with "namespace" "tenant-c" (no
+          "cluster" field) in ConfigMap dns-operator-system/dns-operator-entitlements
+          (data key entitlements.yaml).
   ```
 
 ### Delegated / multi-cluster
 
 * On **secondary** clusters, records that merely delegate (`spec.delegate: true`) skip the
-  check — they publish nothing themselves. The record that actually publishes is subject
-  to the check on the cluster where it reconciles.
-* The remote/delegated record reconciler enforces the **primary cluster's** policy: the
-  entitlement ConfigMap is read from the primary (local) cluster, while status is written
-  back to the remote cluster.
+  check on the secondary itself — they publish nothing there; the secondary operator still
+  checks its own non-delegating records against its local policy.
+* A delegated claim is enforced on the **primary, twice, by independent grants**:
+
+  1. **Claim grant.** The remote record reconciler checks the delegating record against
+     entries naming its `(cluster, namespace)`: an entry with `cluster: shipyard-eu` and
+     `namespace: acme` authorizes claims pushed by the namespace `acme` on the cluster
+     connected by the `shipyard-eu` kubeconfig secret — and nothing else. Without such an
+     entry the claim is refused before any authoritative record exists.
+  2. **Publish grant.** An accepted claim materializes an authoritative record in the
+     same-named namespace *of the primary*, which publishes with that namespace's provider
+     credential. The local reconciler checks it against the entries without a `cluster`
+     field, exactly like a directly created record.
+
+  A delegated slice therefore needs **both** entries to cover the root host: the claim
+  grant authorizes the requesting secondary identity, the publish grant authorizes the
+  credential-bearing primary namespace. With either missing the record is blocked and its
+  status says which entry would fix it.
+* The policy is always read from the primary — the cluster whose credentials publish,
+  where a tenant cannot write the ConfigMap — and the blocked status is written back to the
+  claiming cluster.
 
 ## Migrating a cluster to enforced entitlements
 
 1. **Install/upgrade** an operator version that ships the entitlement check (it starts in
-   `audit` mode by default; nothing changes behaviourally yet).
+   `audit` mode by default; nothing changes behaviourally yet). Only add cluster-keyed
+   policy entries after every relevant operator is upgraded: the strict policy parser
+   rejects the *whole* ConfigMap if it sees an unknown `cluster` field, and enforce mode
+   then fails closed with reason `EntitlementConfigError`.
 2. **Enumerate** existing records (`kubectl get dnsrecords -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,ROOTHOST:.spec.rootHost`).
-3. **Draft** the entitlement policy covering every legitimate (namespace, root host) pair.
+3. **Draft** the entitlement policy covering every legitimate (namespace, root host) pair —
+   for delegated claims, every legitimate `(cluster, namespace, root host)` triple, plus
+   the matching publish grant (namespace, root host) on the primary.
    Create the `dns-operator-entitlements` ConfigMap in the operator namespace.
 4. **Observe** the operator's logs (`audit mode`) for `not entitled` warnings over a full
    DNS reconcile window; each warning names the namespace and root host that would be

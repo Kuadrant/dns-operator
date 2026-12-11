@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,11 +48,73 @@ func entitledTestConfigMap() *corev1.ConfigMap {
 	}
 }
 
+func clusterScopedTestConfigMap() *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "dns-operator-system", Name: entitlement.DefaultConfigMapName},
+		Data: map[string]string{
+			entitlement.EntitlementsDataKey: "tenants:\n- cluster: cluster-b\n  namespace: tenant-a\n  allowedRootHosts:\n  - app1.example.com\n",
+		},
+	}
+}
+
 func entitledTestRecord(namespace, rootHost string) *DNSRecord {
 	return &DNSRecord{DNSRecord: &v1alpha1.DNSRecord{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "test-record"},
 		Spec:       v1alpha1.DNSRecordSpec{RootHost: rootHost},
 	}}
+}
+
+func TestApplyEntitlementClusterMessages(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("remote blocked records name the claiming cluster in the remedy", func(t *testing.T) {
+		reconciler, c := newEntitlementTestSetup(entitlement.ModeEnforce, clusterScopedTestConfigMap())
+		record := entitledTestRecord("tenant-a", "mail.example.com")
+		allowed, err := reconciler.applyEntitlement(ctx, c, "cluster-b", record)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if allowed {
+			t.Fatal("expected the record to be blocked")
+		}
+		cond := record.GetStatusCondition(string(v1alpha1.ConditionTypeReady))
+		if cond == nil {
+			t.Fatal("expected a Ready condition")
+		}
+		for _, want := range []string{
+			`on cluster "cluster-b"`,
+			`"cluster" "cluster-b" and "namespace" "tenant-a"`,
+			`entitlements.yaml`,
+		} {
+			if !strings.Contains(cond.Message, want) {
+				t.Errorf("blocked message %q must contain %q", cond.Message, want)
+			}
+		}
+	})
+
+	t.Run("locally blocked records refer to this cluster's entry", func(t *testing.T) {
+		reconciler, c := newEntitlementTestSetup(entitlement.ModeEnforce, clusterScopedTestConfigMap())
+		record := entitledTestRecord("tenant-a", "app1.example.com")
+		allowed, err := reconciler.applyEntitlement(ctx, c, entitlement.LocalCluster, record)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if allowed {
+			t.Fatal("expected the record to be blocked")
+		}
+		cond := record.GetStatusCondition(string(v1alpha1.ConditionTypeReady))
+		if cond == nil {
+			t.Fatal("expected a Ready condition")
+		}
+		for _, want := range []string{
+			`on this cluster`,
+			`"namespace" "tenant-a" (no "cluster" field)`,
+		} {
+			if !strings.Contains(cond.Message, want) {
+				t.Errorf("blocked message %q must contain %q", cond.Message, want)
+			}
+		}
+	})
 }
 
 func TestApplyEntitlement(t *testing.T) {
@@ -62,6 +125,7 @@ func TestApplyEntitlement(t *testing.T) {
 		mode          entitlement.Mode
 		configMap     *corev1.ConfigMap
 		noNamespace   bool
+		cluster       string
 		namespace     string
 		rootHost      string
 		wantAllowed   bool
@@ -154,6 +218,44 @@ func TestApplyEntitlement(t *testing.T) {
 			wantAllowed: false,
 			wantReason:  "EntitlementConfigError",
 		},
+		{
+			name:        "enforce mode allows remote records against their cluster-scoped grant",
+			mode:        entitlement.ModeEnforce,
+			configMap:   clusterScopedTestConfigMap(),
+			cluster:     "cluster-b",
+			namespace:   "tenant-a",
+			rootHost:    "sub.app1.example.com",
+			wantAllowed: true,
+		},
+		{
+			name:        "cluster-scoped grants do not cover the operator's own cluster",
+			mode:        entitlement.ModeEnforce,
+			configMap:   clusterScopedTestConfigMap(),
+			namespace:   "tenant-a",
+			rootHost:    "app1.example.com",
+			wantAllowed: false,
+			wantReason:  "NotEntitled",
+		},
+		{
+			name:        "local grants do not cover claims from other clusters",
+			mode:        entitlement.ModeEnforce,
+			configMap:   entitledTestConfigMap(),
+			cluster:     "cluster-b",
+			namespace:   "tenant-a",
+			rootHost:    "app1.example.com",
+			wantAllowed: false,
+			wantReason:  "NotEntitled",
+		},
+		{
+			name:        "remote claims from an unlisted cluster are blocked",
+			mode:        entitlement.ModeEnforce,
+			configMap:   clusterScopedTestConfigMap(),
+			cluster:     "cluster-x",
+			namespace:   "tenant-a",
+			rootHost:    "app1.example.com",
+			wantAllowed: false,
+			wantReason:  "NotEntitled",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -164,7 +266,7 @@ func TestApplyEntitlement(t *testing.T) {
 			}
 
 			record := entitledTestRecord(tc.namespace, tc.rootHost)
-			allowed, err := reconciler.applyEntitlement(ctx, c, record)
+			allowed, err := reconciler.applyEntitlement(ctx, c, tc.cluster, record)
 			if (err != nil) != tc.wantStatusErr {
 				t.Fatalf("applyEntitlement error = %v, wantErr %v", err, tc.wantStatusErr)
 			}

@@ -23,11 +23,22 @@ func TestEntitled(t *testing.T) {
 				Namespace:        "tenant-b",
 				AllowedRootHosts: []string{"*.wild.example.com", "UPPER.Example.COM"},
 			},
+			{
+				Cluster:          "cluster-b",
+				Namespace:        "tenant-a",
+				AllowedRootHosts: []string{"eu.app3.example.com"},
+			},
+			{
+				Cluster:          " cluster-d ",
+				Namespace:        "tenant-d",
+				AllowedRootHosts: []string{"d.example.com"},
+			},
 		},
 	}
 
 	tests := []struct {
 		name      string
+		cluster   string
 		namespace string
 		rootHost  string
 		entitled  bool
@@ -116,13 +127,61 @@ func TestEntitled(t *testing.T) {
 			rootHost:  "app1",
 			entitled:  false,
 		},
+		{
+			name:      "cluster-scoped grant matches records claimed on that cluster",
+			cluster:   "cluster-b",
+			namespace: "tenant-a",
+			rootHost:  "eu.app3.example.com",
+			entitled:  true,
+		},
+		{
+			name:      "cluster-scoped grant matches dot-bounded subdomains on that cluster",
+			cluster:   "cluster-b",
+			namespace: "tenant-a",
+			rootHost:  "sub.eu.app3.example.com",
+			entitled:  true,
+		},
+		{
+			name:      "cluster-scoped grant does not cover records on the operator's own cluster",
+			namespace: "tenant-a",
+			rootHost:  "eu.app3.example.com",
+			entitled:  false,
+		},
+		{
+			name:      "local grant does not cover claims from another cluster",
+			cluster:   "cluster-b",
+			namespace: "tenant-a",
+			rootHost:  "app1.example.com",
+			entitled:  false,
+		},
+		{
+			name:      "cluster-scoped grant does not cover claims from a different cluster",
+			cluster:   "cluster-c",
+			namespace: "tenant-a",
+			rootHost:  "eu.app3.example.com",
+			entitled:  false,
+		},
+		{
+			name:      "cluster-scoped grant still requires the namespace to match",
+			cluster:   "cluster-b",
+			namespace: "tenant-b",
+			rootHost:  "eu.app3.example.com",
+			entitled:  false,
+		},
+		{
+			name:      "cluster identity and grants ignore surrounding whitespace",
+			cluster:   " cluster-d ",
+			namespace: "tenant-d",
+			rootHost:  "d.example.com",
+			entitled:  true,
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			entitled, _ := config.Entitled(test.namespace, test.rootHost)
+			entitled, _ := config.Entitled(test.cluster, test.namespace, test.rootHost)
 			if entitled != test.entitled {
-				t.Errorf("Entitled(%q, %q) = %v, want %v", test.namespace, test.rootHost, entitled, test.entitled)
+				t.Errorf("Entitled(%q, %q, %q) = %v, want %v", test.cluster, test.namespace, test.rootHost, entitled, test.entitled)
 			}
 		})
 	}
@@ -130,7 +189,7 @@ func TestEntitled(t *testing.T) {
 
 func TestEntitledNilConfig(t *testing.T) {
 	var config *Config
-	if entitled, _ := config.Entitled("tenant-a", "app1.example.com"); entitled {
+	if entitled, _ := config.Entitled(LocalCluster, "tenant-a", "app1.example.com"); entitled {
 		t.Error("nil config must never entitle a record")
 	}
 }
@@ -144,8 +203,49 @@ func TestParse(t *testing.T) {
 		if len(config.Tenants) != 1 || config.Tenants[0].Namespace != "tenant-a" {
 			t.Fatalf("unexpected config: %+v", config)
 		}
-		if entitled, _ := config.Entitled("tenant-a", "sub.app1.example.com"); !entitled {
+		if entitled, _ := config.Entitled(LocalCluster, "tenant-a", "sub.app1.example.com"); !entitled {
 			t.Error("expected tenant-a sub.app1.example.com to be entitled")
+		}
+	})
+
+	t.Run("parses cluster-scoped grants", func(t *testing.T) {
+		config, err := Parse("tenants:\n- cluster: cluster-b\n  namespace: tenant-a\n  allowedRootHosts:\n  - app1.example.com\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(config.Tenants) != 1 || config.Tenants[0].Cluster != "cluster-b" {
+			t.Fatalf("unexpected config: %+v", config)
+		}
+		if entitled, _ := config.Entitled("cluster-b", "tenant-a", "app1.example.com"); !entitled {
+			t.Error("expected cluster-b/tenant-a app1.example.com to be entitled")
+		}
+		if entitled, _ := config.Entitled(LocalCluster, "tenant-a", "app1.example.com"); entitled {
+			t.Error("cluster-scoped grant must not cover the operator's own cluster")
+		}
+	})
+
+	t.Run("an explicitly empty cluster scopes a grant to the operator's own cluster", func(t *testing.T) {
+		config, err := Parse("tenants:\n- cluster: \"\"\n  namespace: tenant-a\n  allowedRootHosts:\n  - app1.example.com\n")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if entitled, _ := config.Entitled(LocalCluster, "tenant-a", "app1.example.com"); !entitled {
+			t.Error("expected empty cluster to behave like a local grant")
+		}
+		if entitled, _ := config.Entitled("cluster-b", "tenant-a", "app1.example.com"); entitled {
+			t.Error("empty cluster grant must not cover remote claims")
+		}
+	})
+
+	t.Run("whitespace-only cluster is rejected", func(t *testing.T) {
+		if _, err := Parse("tenants:\n- cluster: \" \"\n  namespace: a\n  allowedRootHosts: [b]\n"); err == nil {
+			t.Error("expected blank cluster to be rejected")
+		}
+	})
+
+	t.Run("cluster with embedded whitespace is rejected", func(t *testing.T) {
+		if _, err := Parse("tenants:\n- cluster: \"a b\"\n  namespace: a\n  allowedRootHosts: [b]\n"); err == nil {
+			t.Error("expected whitespace inside cluster to be rejected")
 		}
 	})
 
@@ -228,7 +328,7 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if entitled, _ := config.Entitled("tenant-a", "app1.example.com"); entitled {
+		if entitled, _ := config.Entitled(LocalCluster, "tenant-a", "app1.example.com"); entitled {
 			t.Error("expected empty policy from missing config map")
 		}
 	})
@@ -244,7 +344,7 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if entitled, _ := config.Entitled("tenant-a", "app1.example.com"); !entitled {
+		if entitled, _ := config.Entitled(LocalCluster, "tenant-a", "app1.example.com"); !entitled {
 			t.Error("expected tenant-a/app1.example.com to be entitled")
 		}
 	})

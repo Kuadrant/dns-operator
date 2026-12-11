@@ -25,7 +25,11 @@ import (
 //
 // The caller passes the client to read the policy through: the local reconciler passes its
 // own (cached) client, the remote reconciler passes the local manager client so that the
-// policy of the publishing (primary) cluster applies.
+// policy of the publishing (primary) cluster applies. The caller also passes the cluster
+// identity the record is claimed from: entitlement.LocalCluster for records reconciled on
+// the operator's own cluster, or the requesting cluster's name (its kubeconfig secret
+// name) for delegated records claimed from a connected cluster. Grants carry the same
+// identity, so a namespace of the same name on another cluster inherits nothing.
 //
 // Returns:
 //   - ok=true:  the record may publish (entitled, or the check is disabled/audit-only).
@@ -36,7 +40,7 @@ import (
 //
 // Enforce mode fails closed: a missing or malformed ConfigMap blocks publishing rather than
 // re-opening the original exposure.
-func (r *BaseDNSRecordReconciler) applyEntitlement(ctx context.Context, c client.Client, dnsRecord DNSRecordAccessor) (bool, error) {
+func (r *BaseDNSRecordReconciler) applyEntitlement(ctx context.Context, c client.Client, cluster string, dnsRecord DNSRecordAccessor) (bool, error) {
 	logger := log.FromContext(ctx).WithName("entitlement")
 
 	mode := entitlement.Mode(r.EntitlementMode)
@@ -79,25 +83,32 @@ func (r *BaseDNSRecordReconciler) applyEntitlement(ctx context.Context, c client
 		return true, err
 	}
 
-	if entitled, _ := config.Entitled(dnsRecord.GetNamespace(), dnsRecord.GetRootHost()); entitled {
+	if entitled, _ := config.Entitled(cluster, dnsRecord.GetNamespace(), dnsRecord.GetRootHost()); entitled {
 		return true, nil
 	}
 
 	rootHost := dnsRecord.GetRootHost()
+	// Describe the policy entry an administrator must grant: with a cluster for remote
+	// claims, without one for records on the operator's own cluster.
+	entry, scope := fmt.Sprintf("\"namespace\" %q (no \"cluster\" field)", dnsRecord.GetNamespace()), "on this cluster"
+	if cluster != entitlement.LocalCluster {
+		entry = fmt.Sprintf("\"cluster\" %q and \"namespace\" %q", cluster, dnsRecord.GetNamespace())
+		scope = fmt.Sprintf("on cluster %q", cluster)
+	}
 	if mode == entitlement.ModeEnforce {
-		logger.Info("refusing to publish DNSRecord: root host not entitled to namespace",
-			"namespace", dnsRecord.GetNamespace(), "rootHost", rootHost)
+		logger.Info("refusing to publish DNSRecord: root host not entitled to namespace on cluster",
+			"cluster", cluster, "namespace", dnsRecord.GetNamespace(), "rootHost", rootHost)
 		r.setNotEntitledCondition(dnsRecord, string(v1alpha1.ConditionReasonNotEntitled),
-			fmt.Sprintf("DNSRecord root host %q is not entitled to namespace %q. A cluster administrator can grant it by adding it to the %q entry of the %q field in ConfigMap %s/%s (data key %s).",
-				rootHost, dnsRecord.GetNamespace(), dnsRecord.GetNamespace(), "allowedRootHosts",
+			fmt.Sprintf("DNSRecord root host %q is not entitled to namespace %q %s. A cluster administrator can grant it by adding it to the \"allowedRootHosts\" field of the policy entry with %s in ConfigMap %s/%s (data key %s).",
+				rootHost, dnsRecord.GetNamespace(), scope, entry,
 				r.EntitlementNamespace, name, entitlement.EntitlementsDataKey))
 		return false, nil
 	}
 
 	logger.Info("DNSRecord root host is not entitled to namespace (audit mode, publishing anyway)",
-		"namespace", dnsRecord.GetNamespace(), "rootHost", rootHost,
-		"remedy", fmt.Sprintf("add %q to the %q entry of the %q field in ConfigMap %s/%s to silence this warning",
-			rootHost, dnsRecord.GetNamespace(), "allowedRootHosts", r.EntitlementNamespace, name))
+		"cluster", cluster, "namespace", dnsRecord.GetNamespace(), "rootHost", rootHost,
+		"remedy", fmt.Sprintf("add %q to the \"allowedRootHosts\" field of the policy entry with %s in ConfigMap %s/%s to silence this warning",
+			rootHost, entry, r.EntitlementNamespace, name))
 	return true, nil
 }
 

@@ -14,13 +14,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package entitlement implements a namespace-scoped DNS entitlement policy.
+// Package entitlement implements a namespace- and cluster-scoped DNS entitlement policy.
 //
 // The operator watches DNSRecords in every namespace it is configured for, and namespace
 // editors commonly hold create access to them. Publishing
 // such a record steers the operator's provider credentials at whatever provider zone
 // covers the record's tenant-chosen root host. This package answers one question per
-// reconcile: "is this namespace entitled to claim this root host?"
+// reconcile: "is this namespace, on this cluster, entitled to claim this root host?"
+//
+// Grants are keyed by namespace and — in delegated (multi-cluster) deployments — by the
+// originating cluster, identified by the name of the kubeconfig secret that connects it
+// (the multicluster-runtime cluster name). A grant without a cluster applies only to the
+// operator's own cluster, so a namespace of the same name on any other cluster inherits
+// nothing from it.
 //
 // Policy lives in a ConfigMap in the operator's own namespace (default name
 // `dns-operator-entitlements`, single data key `entitlements.yaml`) and is writable only by
@@ -64,6 +70,12 @@ const (
 
 	// EntitlementsDataKey is the single ConfigMap data key holding the policy YAML.
 	EntitlementsDataKey = "entitlements.yaml"
+
+	// LocalCluster is the cluster identity of the operator itself: the cluster whose
+	// provider credentials publish and whose ConfigMap is read. Tenant entries without
+	// a cluster, and entitlement checks for records reconciled on the operator's own
+	// cluster, use this (empty) identity.
+	LocalCluster = ""
 )
 
 // ParseMode validates an entitlements mode value. The empty string resolves to ModeOff so
@@ -87,8 +99,16 @@ type Config struct {
 	Tenants []Tenant `json:"tenants"`
 }
 
-// Tenant grants one namespace the right to claim DNS records under the listed root hosts.
+// Tenant grants one namespace on one cluster the right to claim DNS records under the
+// listed root hosts.
 type Tenant struct {
+	// Cluster optionally scopes the grant to records originating from a single
+	// connected cluster, identified by the name of the kubeconfig secret the operator's
+	// multicluster manager connects it with (the multicluster-runtime cluster name).
+	// Empty (or omitted) scopes the grant to the operator's own cluster: records
+	// created and reconciled where the operator runs. A namespace with the same name
+	// on any other cluster inherits nothing from such a grant.
+	Cluster          string   `json:"cluster"`
 	Namespace        string   `json:"namespace"`
 	AllowedRootHosts []string `json:"allowedRootHosts"`
 }
@@ -119,6 +139,12 @@ func Parse(data string) (*Config, error) {
 		return nil, fmt.Errorf("invalid entitlements config: %w", err)
 	}
 	for i, tenant := range config.Tenants {
+		if tenant.Cluster != "" && strings.TrimSpace(tenant.Cluster) == "" {
+			return nil, fmt.Errorf("invalid entitlements config: tenants[%d].cluster must be a cluster name or omitted (an empty value scopes the grant to this cluster)", i)
+		}
+		if strings.ContainsAny(tenant.Cluster, " \t") {
+			return nil, fmt.Errorf("invalid entitlements config: tenants[%d].cluster must not contain whitespace (a cluster is named after the kubeconfig secret that connects it): %q", i, tenant.Cluster)
+		}
 		if strings.TrimSpace(tenant.Namespace) == "" {
 			return nil, fmt.Errorf("invalid entitlements config: tenants[%d].namespace must not be empty", i)
 		}
@@ -131,14 +157,21 @@ func Parse(data string) (*Config, error) {
 	return config, nil
 }
 
-// Entitled reports whether namespace may claim rootHost, returning the policy entry that
-// matched (if any).
+// Entitled reports whether namespace, claimed on cluster, may claim rootHost, returning
+// the policy grant that matched (if any).
+//
+// cluster is the identity of the cluster the record is being claimed from:
+// LocalCluster (empty) for records reconciled on the operator's own cluster, or the
+// cluster's name — its kubeconfig secret name — for delegated records claimed from a
+// connected cluster. A Tenant entry matches only that identity: entries carrying a
+// cluster never authorize local records, and entries without one never authorize remote
+// claims.
 //
 // A host is entitled when it equals, or is a dot-bounded subdomain of, an allowed root host
-// configured for the namespace. Grants only extend down the tree: an entry for
+// configured for that (cluster, namespace). Grants only extend down the tree: an entry for
 // "app.example.com" allows "sub.app.example.com" but never "example.com" or
 // "mail.example.com".
-func (c *Config) Entitled(namespace, rootHost string) (bool, string) {
+func (c *Config) Entitled(cluster, namespace, rootHost string) (bool, string) {
 	if c == nil {
 		return false, ""
 	}
@@ -146,7 +179,11 @@ func (c *Config) Entitled(namespace, rootHost string) (bool, string) {
 	if host == "" || strings.TrimSpace(namespace) == "" {
 		return false, ""
 	}
+	cluster = strings.TrimSpace(cluster)
 	for _, tenant := range c.Tenants {
+		if strings.TrimSpace(tenant.Cluster) != cluster {
+			continue
+		}
 		if strings.TrimSpace(tenant.Namespace) != strings.TrimSpace(namespace) {
 			continue
 		}
