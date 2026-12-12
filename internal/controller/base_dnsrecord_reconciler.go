@@ -21,6 +21,7 @@ import (
 	externaldnsregistry "sigs.k8s.io/external-dns/registry"
 
 	"github.com/kuadrant/dns-operator/internal/common"
+	"github.com/kuadrant/dns-operator/internal/entitlement"
 	"github.com/kuadrant/dns-operator/internal/external-dns/plan"
 	"github.com/kuadrant/dns-operator/internal/external-dns/registry"
 	"github.com/kuadrant/dns-operator/internal/provider"
@@ -33,6 +34,17 @@ type BaseDNSRecordReconciler struct {
 	DelegationRole  string
 	Group           types.Group
 	TXTResolver     TXTResolver
+
+	// EntitlementMode controls how the namespace DNS entitlement policy
+	// is applied: audit, enforce or off. Empty is treated as off so that reconcilers
+	// built without configuration keep legacy behaviour.
+	EntitlementMode entitlement.Mode
+	// EntitlementConfigMapName is the name of the ConfigMap in EntitlementNamespace that
+	// holds the policy. Empty falls back to entitlement.DefaultConfigMapName.
+	EntitlementConfigMapName string
+	// EntitlementNamespace is the namespace the operator is running in and where the
+	// entitlement policy ConfigMap is read from. Tenants have no write access there.
+	EntitlementNamespace string
 }
 
 func (r *BaseDNSRecordReconciler) IsPrimary() bool {

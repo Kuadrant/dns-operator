@@ -30,6 +30,16 @@ const (
 	ProbeDelayVariance = 0.5
 )
 
+// Fixed probe failure categories. Probe status is tenant-readable, so failure reasons
+// must be generic constants: raw transport/lookup errors would leak the
+// operator's network vantage (resolver addresses, refused/dial errors, timeout hints).
+// Detailed errors still reach the operator log.
+const (
+	ReasonAddressResolveFailed = "failed to resolve probe address"
+	ReasonRequestInvalid       = "failed to build probe request"
+	ReasonRequestFailed        = "probe request failed"
+)
+
 type ProbeResult struct {
 	// CheckedAt the current helath check time
 	CheckedAt metav1.Time
@@ -118,7 +128,7 @@ func (w *Probe) execute(ctx context.Context, probe *v1alpha1.DNSHealthCheckProbe
 		IPAddr, err := net.LookupIP(probe.Spec.Address)
 		if err != nil {
 			logger.Error(err, "error looking up address", "address", probe.Spec.Address)
-			return ProbeResult{CheckedAt: metav1.Now(), Healthy: false, Reason: err.Error()}
+			return ProbeResult{CheckedAt: metav1.Now(), Healthy: false, Reason: ReasonAddressResolveFailed}
 		}
 		ips = append(ips, IPAddr...)
 	} else {
@@ -153,7 +163,8 @@ func (w *Probe) performRequest(ctx context.Context, protocol, host, path, ip str
 	// Build the http request
 	httpReq, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
-		return ProbeResult{CheckedAt: metav1.Now(), Healthy: false, Reason: err.Error()}
+		logger.Error(err, "failed to build probe request", "url", url)
+		return ProbeResult{CheckedAt: metav1.Now(), Healthy: false, Reason: ReasonRequestInvalid}
 	}
 
 	for _, h := range headers {
@@ -167,7 +178,8 @@ func (w *Probe) performRequest(ctx context.Context, protocol, host, path, ip str
 	if utilnet.IsConnectionReset(err) {
 		res = &http.Response{StatusCode: 104}
 	} else if err != nil {
-		return ProbeResult{CheckedAt: metav1.Now(), Healthy: false, Reason: fmt.Sprintf("error: %s, response: %+v", err.Error(), res)}
+		logger.Error(err, "probe request failed", "url", httpReq.URL.String())
+		return ProbeResult{CheckedAt: metav1.Now(), Healthy: false, Reason: ReasonRequestFailed}
 	}
 	logger.V(2).Info("health: probe execution complete against ", "url", httpReq.URL, "status code", res.StatusCode)
 	if !slice.Contains[int](ExpectedResponses, func(i int) bool { return i == res.StatusCode }) {

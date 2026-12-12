@@ -11,6 +11,8 @@ const ConditionReasonProviderEndpointsRemoved ConditionReason = "ProviderEndpoin
 const ConditionReasonProviderEndpointsDeletion ConditionReason = "ProviderEndpointsDeletion"
 const ConditionReasonValidationError ConditionReason = "ValidationError"
 const ConditionReasonRegistryError ConditionReason = "RegistryError"
+const ConditionReasonNotEntitled ConditionReason = "NotEntitled"
+const ConditionReasonEntitlementConfigError ConditionReason = "EntitlementConfigError"
 
 const ConditionTypeHealthy ConditionType = "Healthy"
 const ConditionReasonHealthy ConditionReason = "AllChecksPassed"
