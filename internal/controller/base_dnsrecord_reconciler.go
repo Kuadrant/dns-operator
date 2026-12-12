@@ -45,6 +45,11 @@ type BaseDNSRecordReconciler struct {
 	// EntitlementNamespace is the namespace the operator is running in and where the
 	// entitlement policy ConfigMap is read from. Tenants have no write access there.
 	EntitlementNamespace string
+	// EntitlementReader reads the entitlement policy. When the manager cache is scoped
+	// with --watch-namespaces it does not serve the operator namespace, so wiring must
+	// pass the manager's uncached API reader for the policy lookup. When nil the client
+	// handed to applyEntitlement is used instead (tests).
+	EntitlementReader client.Reader
 }
 
 func (r *BaseDNSRecordReconciler) IsPrimary() bool {

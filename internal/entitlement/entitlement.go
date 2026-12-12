@@ -114,15 +114,18 @@ type Tenant struct {
 }
 
 // Load reads the entitlement policy from the ConfigMap named name in namespace. The
-// operator's cached client is expected: ConfigMap changes propagate through the shared
-// informer cache. A missing ConfigMap yields an empty policy (nothing is entitled), letting
-// the caller fail closed in enforce mode. Malformed policy is returned as an error.
-func Load(ctx context.Context, c client.Client, namespace, name string) (*Config, error) {
+// operator passes a reader that can see the operator namespace even when the manager
+// cache is scoped with --watch-namespaces (the manager's uncached API reader); any
+// other reader works too. A missing ConfigMap is distinct from an empty one: it yields
+// a nil policy with no error so the caller can report a configuration error, while a
+// present ConfigMap that grants nothing parses to an empty policy that simply entitles
+// nothing. Malformed policy is returned as an error.
+func Load(ctx context.Context, c client.Reader, namespace, name string) (*Config, error) {
 	configMap := &corev1.ConfigMap{}
 	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, configMap)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return &Config{}, nil
+			return nil, nil
 		}
 		return nil, err
 	}

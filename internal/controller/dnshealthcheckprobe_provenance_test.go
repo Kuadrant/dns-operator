@@ -241,6 +241,22 @@ func TestHasValidProvenance(t *testing.T) {
 		}
 	})
 
+	t.Run("record named after a uid hash does not shadow the true owner", func(t *testing.T) {
+		longName := strings.Repeat("a", 64)
+		record := provenanceRecord(longName)
+		// a second record whose NAME equals the long-name record's owner label (its uid
+		// hash); looking the owner up by that name must not select it
+		shadow := provenanceRecord(BuildOwnerLabelValue(record))
+		shadow.UID = types.UID("22222222-2222-2222-2222-222222222222")
+		clt := provenanceTestSetup(t, func(scheme *runtime.Scheme) []client.Object {
+			return []client.Object{record, shadow, operatorCreatedProbe(t, scheme, record)}
+		})
+		probe := mustGetProbe(t, clt, "tenant-a", longName+"-192.0.2.10")
+		if valid, reason, err := hasValidProvenance(ctx, clt, probe); err != nil || !valid || reason != "" {
+			t.Errorf("expected the long-name record's probes to stay valid despite the shadow-named record, got valid=%v reason=%q err=%v", valid, reason, err)
+		}
+	})
+
 	t.Run("wildcard root host record desires no probes", func(t *testing.T) {
 		record := provenanceRecord("web")
 		record.Spec.RootHost = "*.app1.example.com"

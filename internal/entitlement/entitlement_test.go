@@ -323,13 +323,29 @@ func TestLoad(t *testing.T) {
 		return fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objects...)
 	}
 
-	t.Run("missing config map entitles nothing", func(t *testing.T) {
+	t.Run("a missing config map is reported as absent, not as an empty policy", func(t *testing.T) {
 		config, err := Load(context.Background(), newClient().Build(), "dns-operator-system", DefaultConfigMapName)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
+		if config != nil {
+			t.Errorf("expected a nil policy for an absent config map, got %+v", config)
+		}
+	})
+
+	t.Run("a present config map with no data is an empty policy that entitles nothing", func(t *testing.T) {
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "dns-operator-system", Name: DefaultConfigMapName},
+		}
+		config, err := Load(context.Background(), newClient(cm).Build(), "dns-operator-system", DefaultConfigMapName)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if config == nil {
+			t.Fatal("expected a present config map to parse to an empty policy, not nil")
+		}
 		if entitled, _ := config.Entitled(LocalCluster, "tenant-a", "app1.example.com"); entitled {
-			t.Error("expected empty policy from missing config map")
+			t.Error("expected an empty policy to entitle nothing")
 		}
 	})
 

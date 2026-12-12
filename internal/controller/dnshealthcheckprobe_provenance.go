@@ -77,9 +77,6 @@ func hasValidProvenance(ctx context.Context, clt client.Client, probe *v1alpha1.
 	if record == nil {
 		return false, probeNotOwnedReason, nil
 	}
-	if !hasControllerOwnerReference(probe, record) {
-		return false, probeNotOwnedReason, nil
-	}
 	desired, ok := desiredProbeFor(record, probe.Name)
 	if !ok || !reflect.DeepEqual(probe.Spec, desired.Spec) {
 		return false, probeNotDesiredReason, nil
@@ -87,59 +84,44 @@ func hasValidProvenance(ctx context.Context, clt client.Client, probe *v1alpha1.
 	return true, "", nil
 }
 
-// findProbeOwnerRecord returns the DNSRecord the given probe was created for, as
-// identified by the probe owner label: the record name, or the record's UID hash when
-// the record name is longer than 63 characters (see BuildOwnerLabelValue). It returns
-// nil (and no error) when no matching record exists in the probe's namespace.
+// findProbeOwnerRecord returns the DNSRecord the given probe was created for. Ownership
+// is anchored on the probe's controller owner reference (name and UID), not on the
+// probe's owner label: records are looked up by their real name, so another record whose
+// name happens to equal a long-name record's owner label value (its UID hash) cannot
+// shadow the true owner. The owner label is then verified to be the canonical value
+// (BuildOwnerLabelValue) for that record, keeping both supported representations valid —
+// the record name, or its UID hash when the name is longer than 63 characters. It
+// returns nil (and no error) when no such record exists.
 func findProbeOwnerRecord(ctx context.Context, clt client.Client, probe *v1alpha1.DNSHealthCheckProbe) (*v1alpha1.DNSRecord, error) {
-	ownerName := GetOwnerFromLabel(probe)
-	if ownerName == "" {
+	owner := metav1.GetControllerOf(probe)
+	if owner == nil {
+		return nil, nil
+	}
+
+	gv, err := schema.ParseGroupVersion(owner.APIVersion)
+	if err != nil || gv != v1alpha1.GroupVersion || owner.Kind != "DNSRecord" {
 		return nil, nil
 	}
 
 	record := &v1alpha1.DNSRecord{}
-	err := clt.Get(ctx, client.ObjectKey{Namespace: probe.Namespace, Name: ownerName}, record)
-	if err == nil {
-		return record, nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return nil, err
-	}
-
-	// The label may hold a UID hash rather than a record name: match records on it.
-	records := &v1alpha1.DNSRecordList{}
-	if err := clt.List(ctx, records, &client.ListOptions{Namespace: probe.Namespace}); err != nil {
-		return nil, err
-	}
-	for i := range records.Items {
-		if records.Items[i].GetUIDHash() == ownerName {
-			return &records.Items[i], nil
+	err = clt.Get(ctx, client.ObjectKey{Namespace: probe.Namespace, Name: owner.Name}, record)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
 		}
+		return nil, err
 	}
-	return nil, nil
-}
 
-// hasControllerOwnerReference reports whether the given probe carries a controller
-// owner reference to the given DNSRecord. The reference is what garbage-collects the
-// probe with its record; a probe reconciled by this operator always has one.
-func hasControllerOwnerReference(probe *v1alpha1.DNSHealthCheckProbe, record *v1alpha1.DNSRecord) bool {
-	ref := metav1.GetControllerOf(probe)
-	if ref == nil {
-		return false
-	}
-	gv, err := schema.ParseGroupVersion(ref.APIVersion)
-	if err != nil || gv != v1alpha1.GroupVersion {
-		return false
-	}
-	if ref.Kind != "DNSRecord" || ref.Name != record.Name {
-		return false
-	}
 	// Owner references always carry a UID; tolerate it being absent anyway, but never
 	// accept a reference to a different object instance.
-	if ref.UID != "" && ref.UID != record.GetUID() {
-		return false
+	if owner.UID != "" && owner.UID != record.GetUID() {
+		return nil, nil
 	}
-	return true
+
+	if GetOwnerFromLabel(probe) != BuildOwnerLabelValue(record) {
+		return nil, nil
+	}
+	return record, nil
 }
 
 // desiredProbeFor rebuilds the probe set the operator would currently create for the

@@ -25,18 +25,22 @@ import (
 //
 // The caller passes the client to read the policy through: the local reconciler passes its
 // own (cached) client, the remote reconciler passes the local manager client so that the
-// policy of the publishing (primary) cluster applies. The caller also passes the cluster
-// identity the record is claimed from: entitlement.LocalCluster for records reconciled on
-// the operator's own cluster, or the requesting cluster's name (its kubeconfig secret
-// name) for delegated records claimed from a connected cluster. Grants carry the same
-// identity, so a namespace of the same name on another cluster inherits nothing.
+// policy of the publishing (primary) cluster applies. When EntitlementReader is wired
+// (production deployment) it takes precedence: --watch-namespaces can exclude the
+// operator namespace from the manager cache, which would make a cached read of the policy
+// fail, so wiring passes the manager's uncached API reader. The caller also passes the
+// cluster identity the record is claimed from: entitlement.LocalCluster for records
+// reconciled on the operator's own cluster, or the requesting cluster's name (its
+// kubeconfig secret name) for delegated records claimed from a connected cluster. Grants
+// carry the same identity, so a namespace of the same name on another cluster inherits
+// nothing.
 //
 // Returns:
 //   - ok=true:  the record may publish (entitled, or the check is disabled/audit-only).
 //   - ok=false: the record must not publish; a Ready=False status condition has been set on
 //     the accessor with reason NotEntitled or EntitlementConfigError.
-//   - err:      only genuine read errors in audit mode (the record is still allowed to
-//     publish, the error is logged).
+//   - err:      always nil today (audit-mode policy failures log and allow). The second
+//     return value is kept so callers can surface read errors without a signature change.
 //
 // Enforce mode fails closed: a missing or malformed ConfigMap blocks publishing rather than
 // re-opening the original exposure.
@@ -67,7 +71,17 @@ func (r *BaseDNSRecordReconciler) applyEntitlement(ctx context.Context, c client
 		return true, nil
 	}
 
-	config, err := entitlement.Load(ctx, c, r.EntitlementNamespace, name)
+	// A missing policy ConfigMap is a configuration error, not a verdict about this
+	// record; a present policy that grants nothing is handled below and legitimately
+	// denies everything. Read the policy through the wired reader when available: the
+	// manager cache may be scoped with --watch-namespaces and not serve the operator
+	// namespace at all.
+	policyReader := client.Reader(c)
+	if r.EntitlementReader != nil {
+		policyReader = r.EntitlementReader
+	}
+
+	config, err := entitlement.Load(ctx, policyReader, r.EntitlementNamespace, name)
 	if err != nil {
 		if mode == entitlement.ModeEnforce {
 			logger.Error(err, "failed to load DNS entitlements policy; refusing to publish",
@@ -77,10 +91,27 @@ func (r *BaseDNSRecordReconciler) applyEntitlement(ctx context.Context, c client
 			return false, nil
 		}
 
-		// Audit mode cannot know the verdict; keep publishing but make it visible.
+		// Audit mode keeps publishing: the record was allowed before this policy error
+		// existed, and the error is logged for the operator.
 		logger.Error(err, "failed to load DNS entitlements policy, continuing (audit mode)",
 			"namespace", r.EntitlementNamespace, "configmap", name)
-		return true, err
+		return true, nil
+	}
+	if config == nil {
+		// The policy ConfigMap itself does not exist.
+		if mode == entitlement.ModeEnforce {
+			logger.Error(fmt.Errorf("entitlements policy ConfigMap not found"),
+				"DNS entitlements policy ConfigMap not found; refusing to publish",
+				"namespace", r.EntitlementNamespace, "configmap", name)
+			r.setNotEntitledCondition(dnsRecord, string(v1alpha1.ConditionReasonEntitlementConfigError),
+				fmt.Sprintf("The DNS entitlements policy ConfigMap %s/%s (data key %s) was not found. Refusing to publish DNSRecords until an administrator creates it.",
+					r.EntitlementNamespace, name, entitlement.EntitlementsDataKey))
+			return false, nil
+		}
+		logger.Error(fmt.Errorf("entitlements policy ConfigMap not found"),
+			"failed to load DNS entitlements policy, continuing (audit mode)",
+			"namespace", r.EntitlementNamespace, "configmap", name)
+		return true, nil
 	}
 
 	if entitled, _ := config.Entitled(cluster, dnsRecord.GetNamespace(), dnsRecord.GetRootHost()); entitled {

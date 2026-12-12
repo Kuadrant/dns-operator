@@ -323,6 +323,7 @@ func main() {
 			EntitlementMode:          entitlementsEnforcementMode,
 			EntitlementConfigMapName: entitlementsConfigMap,
 			EntitlementNamespace:     clusterSecretNamespace,
+			EntitlementReader:        mgr.GetAPIReader(),
 		},
 		Client: mgr.GetClient(),
 	}
@@ -343,6 +344,7 @@ func main() {
 				EntitlementMode:          entitlementsEnforcementMode,
 				EntitlementConfigMapName: entitlementsConfigMap,
 				EntitlementNamespace:     clusterSecretNamespace,
+				EntitlementReader:        mgr.GetAPIReader(),
 			},
 			RemoteClusterCollector: remoteClusterCollector,
 		}

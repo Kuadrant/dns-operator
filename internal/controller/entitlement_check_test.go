@@ -64,6 +64,42 @@ func entitledTestRecord(namespace, rootHost string) *DNSRecord {
 	}}
 }
 
+// TestApplyEntitlementReadsPolicyThroughWiredReader proves the policy lookup goes through
+// EntitlementReader when it is wired: with --watch-namespaces the manager cache does not
+// serve the operator namespace, so the reconciler must not depend on the passed client
+// being able to see the policy ConfigMap.
+func TestApplyEntitlementReadsPolicyThroughWiredReader(t *testing.T) {
+	ctx := context.Background()
+
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	// reader serves the policy; the passed client serves nothing at all
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(clusterScopedTestConfigMap()).Build()
+	unserving := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	reconciler := &BaseDNSRecordReconciler{
+		EntitlementMode:          entitlement.ModeEnforce,
+		EntitlementConfigMapName: entitlement.DefaultConfigMapName,
+		EntitlementNamespace:     "dns-operator-system",
+		EntitlementReader:        reader,
+	}
+
+	record := entitledTestRecord("tenant-a", "app1.example.com")
+	allowed, err := reconciler.applyEntitlement(ctx, unserving, "cluster-b", record)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !allowed {
+		t.Fatal("expected the wired reader to serve the policy although the passed client cannot")
+	}
+}
+
 func TestApplyEntitlementClusterMessages(t *testing.T) {
 	ctx := context.Background()
 
@@ -121,16 +157,15 @@ func TestApplyEntitlement(t *testing.T) {
 	ctx := context.Background()
 
 	testCases := []struct {
-		name          string
-		mode          entitlement.Mode
-		configMap     *corev1.ConfigMap
-		noNamespace   bool
-		cluster       string
-		namespace     string
-		rootHost      string
-		wantAllowed   bool
-		wantStatusErr bool
-		wantReason    string
+		name        string
+		mode        entitlement.Mode
+		configMap   *corev1.ConfigMap
+		noNamespace bool
+		cluster     string
+		namespace   string
+		rootHost    string
+		wantAllowed bool
+		wantReason  string
 	}{
 		{
 			name:        "off mode allows anything",
@@ -194,7 +229,25 @@ func TestApplyEntitlement(t *testing.T) {
 			namespace:   "tenant-a",
 			rootHost:    "app1.example.com",
 			wantAllowed: false,
-			wantReason:  "NotEntitled",
+			wantReason:  "EntitlementConfigError",
+		},
+		{
+			name:        "audit mode keeps publishing although the policy ConfigMap is missing",
+			mode:        entitlement.ModeAudit,
+			namespace:   "tenant-a",
+			rootHost:    "app1.example.com",
+			wantAllowed: true,
+		},
+		{
+			name: "audit mode keeps publishing on a malformed policy",
+			mode: entitlement.ModeAudit,
+			configMap: &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "dns-operator-system", Name: entitlement.DefaultConfigMapName},
+				Data:       map[string]string{entitlement.EntitlementsDataKey: "tenants: [not yaml"},
+			},
+			namespace:   "tenant-a",
+			rootHost:    "app1.example.com",
+			wantAllowed: true,
 		},
 		{
 			name: "enforce mode fails closed on a malformed policy",
@@ -267,8 +320,8 @@ func TestApplyEntitlement(t *testing.T) {
 
 			record := entitledTestRecord(tc.namespace, tc.rootHost)
 			allowed, err := reconciler.applyEntitlement(ctx, c, tc.cluster, record)
-			if (err != nil) != tc.wantStatusErr {
-				t.Fatalf("applyEntitlement error = %v, wantErr %v", err, tc.wantStatusErr)
+			if err != nil {
+				t.Fatalf("applyEntitlement unexpected error: %v", err)
 			}
 			if allowed != tc.wantAllowed {
 				t.Fatalf("applyEntitlement allowed = %v, want %v", allowed, tc.wantAllowed)

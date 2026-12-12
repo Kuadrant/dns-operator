@@ -42,8 +42,9 @@ data:
           - tenant-b.example.com
 ```
 
-* The ConfigMap is read with a **cached** client: policy changes are picked up without an
-  operator restart (subject to the informer's normal sync).
+* The policy is read straight from the API server (the manager's uncached reader), not
+  from the manager cache: policy changes take effect immediately, and the lookup keeps
+  working when `--watch-namespaces` scopes the cache away from the operator namespace.
 * Policy storage is deliberately **not a custom resource**: write access to the
   operator's other custom resources is commonly part of the default namespace roles, so an
   entitlement CRD would be writable the same way and could be used by tenants to
@@ -90,7 +91,9 @@ Additional notes:
   (`--cluster-secret-namespace`, env `CLUSTER_SECRET_NAMESPACE`).
 * Enforce mode **fails closed**: a missing or malformed policy ConfigMap, or an operator
   running without a cluster secret namespace configured, blocks publishing with reason
-  `EntitlementConfigError` rather than allowing it. Audit mode logs and allows.
+  `EntitlementConfigError` rather than allowing it. A present policy that grants nothing is
+  not an error — records are refused with `NotEntitled` exactly as if any other grant were
+  missing. Audit mode logs and allows.
 * Records that are blocked surface the detail in their status, e.g.
 
   ```yaml
@@ -126,8 +129,15 @@ Additional notes:
 
   A delegated slice therefore needs **both** entries to cover the root host: the claim
   grant authorizes the requesting secondary identity, the publish grant authorizes the
-  credential-bearing primary namespace. With either missing the record is blocked and its
-  status says which entry would fix it.
+  credential-bearing primary namespace. When one is missing, the record is blocked, and
+  its status names the entry that would fix it.
+
+  Note the current limitation on *observability*: a claiming record on the secondary can
+  still report `Ready=True` while the primary holds its authoritative record
+  `NotEntitled`, because the remote reconcile mirrors endpoint sync, not the
+  authoritative record's publish status. The authoritative records on the **primary**
+  (name pattern `authoritative-record-*`, in the same-named namespace) are the ground
+  truth for what a delegated claim actually publishes.
 * The policy is always read from the primary — the cluster whose credentials publish,
   where a tenant cannot write the ConfigMap — and the blocked status is written back to the
   claiming cluster.
@@ -149,7 +159,12 @@ Additional notes:
    blocked. GATE: confirm there are no legitimate pairs still missing.
 5. **Enforce**: set `ENTITLEMENTS_MODE=enforce` (or `--entitlements-mode=enforce`) and
    restart/redeploy the operator.
-6. **Respond** to legitimate requests from tenants by editing the policy ConfigMap only.
+6. **Withdraw leftovers.** Enforcement refuses future publishes, but it does not withdraw
+   endpoints that un-granted records already pushed into the provider, and it does not run
+   down probes that already exist for them. For every record that is now blocked, delete
+   the record (the operator unpublishes its endpoints on deletion) and let its probes
+   garbage-collect with it, then confirm the provider no longer serves those names.
+7. **Respond** to legitimate requests from tenants by editing the policy ConfigMap only.
    Blocked records recover automatically once a matching grant exists (no operator
    restart needed).
 
