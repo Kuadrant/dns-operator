@@ -15,6 +15,9 @@ on:
     types: [checks_requested]
   workflow_dispatch:
 
+env:
+  GOTOOLCHAIN: go1.27.4+auto # default for all jobs; strict code jobs override
+
 jobs:
   pre-job:
     runs-on: ubuntu-latest
@@ -42,7 +45,7 @@ jobs:
           cache: false
       - uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.12.2
+          version: v2.15.0
           only-new-issues: true
           args: --timeout=5m
   verify-code:
@@ -50,6 +53,8 @@ jobs:
     if: needs.pre-job.outputs.should_skip != 'true'
     needs: pre-job
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: go1.27.4
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -118,6 +123,8 @@ jobs:
     if: needs.pre-job.outputs.should_skip != 'true'
     needs: pre-job
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: go1.27.4
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -152,6 +159,8 @@ jobs:
     if: needs.pre-job.outputs.should_skip != 'true'
     needs: pre-job
     runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: go1.27.4
     steps:
       - name: Check out code
         uses: actions/checkout@v4

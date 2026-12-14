@@ -353,7 +353,7 @@ func findDataSets(name string, record *v1alpha1.DNSRecord) []DNSTreeNodeData {
 				SetIdentifier:    ep.SetIdentifier,
 				Labels:           ep.Labels,
 				ProviderSpecific: ep.ProviderSpecific,
-				Targets:          ep.Targets,
+				Targets:          slices.Clone(ep.Targets),
 			})
 		}
 	}
