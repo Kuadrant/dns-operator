@@ -1449,3 +1449,31 @@ func getTestTree() *DNSTreeNode {
 		},
 	}
 }
+
+func Test_RemoveNode_DoesNotModifySourceRecord(t *testing.T) {
+	RegisterTestingT(t)
+
+	record := &v1alpha1.DNSRecord{
+		Spec: v1alpha1.DNSRecordSpec{
+			RootHost: "app.example.com",
+			Endpoints: []*endpoint.Endpoint{
+				{
+					DNSName:    "app.example.com",
+					RecordType: "A",
+					Targets:    endpoint.Targets{"1.1.1.1", "2.2.2.2"},
+				},
+			},
+		},
+	}
+
+	tree := MakeTreeFromDNSRecord(record)
+	tree.RemoveNode(&DNSTreeNode{Name: "1.1.1.1"})
+
+	Expect(record.Spec.Endpoints[0].Targets).To(Equal(endpoint.Targets{"1.1.1.1", "2.2.2.2"}))
+	Expect(*ToEndpoints(tree, ptr.To([]*endpoint.Endpoint{}))).To(ConsistOf(
+		PointTo(MatchFields(IgnoreExtras, Fields{
+			"DNSName": Equal("app.example.com"),
+			"Targets": Equal(endpoint.Targets{"2.2.2.2"}),
+		})),
+	))
+}
