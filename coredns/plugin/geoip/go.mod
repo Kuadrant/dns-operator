@@ -1,6 +1,6 @@
 module geoip
 
-go 1.27.4
+go 1.27.5
 
 require github.com/maxmind/mmdbwriter v1.0.0
 
