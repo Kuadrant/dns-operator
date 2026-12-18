@@ -74,7 +74,12 @@ func (w *weightedRRSet) topAddressIndex(address []weightedRR) int {
 	var wsum uint
 
 	for _, r := range address {
-		wsum += uint(r.weight)
+		wsum += uint(max(r.weight, 0))
+	}
+
+	// with no positive weight, every address gets the same share, like Route53 does
+	if wsum == 0 {
+		return int(w.randUint(uint(len(address))))
 	}
 
 	// Select the first (top) IP
@@ -84,7 +89,7 @@ func (w *weightedRRSet) topAddressIndex(address []weightedRR) int {
 	v := w.randUint(wsum)
 	var psum uint
 	for index, wa := range address {
-		psum += uint(wa.weight)
+		psum += uint(max(wa.weight, 0))
 		if v < psum {
 			log.Debugf("returning %v", index)
 			return index
